@@ -223,56 +223,63 @@ def _set_motion(joint, joint_dict, msg):
     'fixed', 'revolute', 'prismatic', 'Cylinderical',
     'PinSlot', 'Planner', 'Ball']
 
-    motion = joint.jointMotion
-    if motion is None:
-        msg = joint.name + " doesn't have joint motion. Please set it and run again."
+    try:
+        motion = joint.jointMotion
+        if motion is None:
+            return _safe_joint_name(joint) + " doesn't have joint motion. Please set it and run again."
+
+        joint_type = joint_type_list[motion.jointType]
+        joint_dict['type'] = joint_type
+        joint_dict['axis'] = [0, 0, 0]
+        joint_dict['upper_limit'] = 0.0
+        joint_dict['lower_limit'] = 0.0
+        joint_dict['limit_source'] = 'fusion'
+        joint_dict['effort'] = 100.0
+        joint_dict['velocity'] = 100.0
+        joint_dict['mimic'] = None
+
+        if joint_type == 'revolute':
+            joint_dict['axis'] = _normalized_axis(motion.rotationAxisVector.asArray())
+            if joint_dict['axis'] is None:
+                return _safe_joint_name(joint) + ' has an invalid rotation axis.'
+            max_enabled = motion.rotationLimits.isMaximumValueEnabled
+            min_enabled = motion.rotationLimits.isMinimumValueEnabled
+            if max_enabled and min_enabled:
+                joint_dict['upper_limit'] = round(motion.rotationLimits.maximumValue, 6)
+                joint_dict['lower_limit'] = round(motion.rotationLimits.minimumValue, 6)
+            elif max_enabled and not min_enabled:
+                msg = _safe_joint_name(joint) + 'is not set its lower limit. Please set it and try again.'
+            elif not max_enabled and min_enabled:
+                msg = _safe_joint_name(joint) + 'is not set its upper limit. Please set it and try again.'
+            else:
+                joint_dict['type'] = 'continuous'
+
+        elif joint_type == 'prismatic':
+            joint_dict['axis'] = _normalized_axis(motion.slideDirectionVector.asArray())
+            if joint_dict['axis'] is None:
+                return _safe_joint_name(joint) + ' has an invalid slide axis.'
+            max_enabled = motion.slideLimits.isMaximumValueEnabled
+            min_enabled = motion.slideLimits.isMinimumValueEnabled
+            if max_enabled and min_enabled:
+                joint_dict['upper_limit'] = round(motion.slideLimits.maximumValue/100, 6)
+                joint_dict['lower_limit'] = round(motion.slideLimits.minimumValue/100, 6)
+                if joint_dict['upper_limit'] == joint_dict['lower_limit']:
+                    msg = _safe_joint_name(joint) + ' has identical prismatic lower and upper limits. Set a valid travel range in Fusion and try again.'
+            elif max_enabled and not min_enabled:
+                msg = _safe_joint_name(joint) + 'is not set its lower limit. Please set it and try again.'
+            elif not max_enabled and min_enabled:
+                msg = _safe_joint_name(joint) + 'is not set its upper limit. Please set it and try again.'
+            else:
+                msg = _safe_joint_name(joint) + ' does not have prismatic limits. Set lower and upper limits in Fusion and try again.'
+
         return msg
-
-    joint_type = joint_type_list[motion.jointType]
-    joint_dict['type'] = joint_type
-    joint_dict['axis'] = [0, 0, 0]
-    joint_dict['upper_limit'] = 0.0
-    joint_dict['lower_limit'] = 0.0
-    joint_dict['limit_source'] = 'fusion'
-    joint_dict['effort'] = 100.0
-    joint_dict['velocity'] = 100.0
-    joint_dict['mimic'] = None
-
-    if joint_type == 'revolute':
-        joint_dict['axis'] = _normalized_axis(motion.rotationAxisVector.asArray())
-        if joint_dict['axis'] is None:
-            return joint.name + ' has an invalid rotation axis.'
-        max_enabled = motion.rotationLimits.isMaximumValueEnabled
-        min_enabled = motion.rotationLimits.isMinimumValueEnabled
-        if max_enabled and min_enabled:
-            joint_dict['upper_limit'] = round(motion.rotationLimits.maximumValue, 6)
-            joint_dict['lower_limit'] = round(motion.rotationLimits.minimumValue, 6)
-        elif max_enabled and not min_enabled:
-            msg = joint.name + 'is not set its lower limit. Please set it and try again.'
-        elif not max_enabled and min_enabled:
-            msg = joint.name + 'is not set its upper limit. Please set it and try again.'
-        else:
-            joint_dict['type'] = 'continuous'
-
-    elif joint_type == 'prismatic':
-        joint_dict['axis'] = _normalized_axis(motion.slideDirectionVector.asArray())
-        if joint_dict['axis'] is None:
-            return joint.name + ' has an invalid slide axis.'
-        max_enabled = motion.slideLimits.isMaximumValueEnabled
-        min_enabled = motion.slideLimits.isMinimumValueEnabled
-        if max_enabled and min_enabled:
-            joint_dict['upper_limit'] = round(motion.slideLimits.maximumValue/100, 6)
-            joint_dict['lower_limit'] = round(motion.slideLimits.minimumValue/100, 6)
-            if joint_dict['upper_limit'] == joint_dict['lower_limit']:
-                msg = joint.name + ' has identical prismatic lower and upper limits. Set a valid travel range in Fusion and try again.'
-        elif max_enabled and not min_enabled:
-            msg = joint.name + 'is not set its lower limit. Please set it and try again.'
-        elif not max_enabled and min_enabled:
-            msg = joint.name + 'is not set its upper limit. Please set it and try again.'
-        else:
-            msg = joint.name + ' does not have prismatic limits. Set lower and upper limits in Fusion and try again.'
-
-    return msg
+    except Exception as exc:
+        # Fusion can throw a native API error (for example "Explicit Joint
+        # exclusion: target dataFile version mismatch or changed") when a
+        # joint's cached motion reference has gone stale. Treat this the same
+        # as any other unreadable joint instead of aborting the whole export.
+        name = _safe_joint_name(joint) or 'Unnamed joint'
+        return '{} has an unreadable joint motion ({}). Set and resave the joint motion in Fusion if the model needs it.'.format(name, exc)
 
 def _transform_point(M, a):
     ex = [M[0],M[4],M[8]]

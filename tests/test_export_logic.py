@@ -174,6 +174,24 @@ class FusionJoint:
         self.geometryOrOriginTwo = JointOrigin(origin)
 
 
+class StaleMotionJoint:
+    """A Joint whose cached motion handle throws a native Fusion API error,
+    mirroring Fusion's own "Explicit Joint exclusion: target dataFile version
+    mismatch or changed" failure on a stale native reference."""
+
+    def __init__(self, name, child, parent):
+        self.name = name
+        self.isVisible = True
+        self.occurrenceOne = child
+        self.occurrenceTwo = parent
+        self.geometryOrOriginOne = JointOrigin((0.0, 0.0, 0.0))
+        self.geometryOrOriginTwo = JointOrigin((0.0, 0.0, 0.0))
+
+    @property
+    def jointMotion(self):
+        raise RuntimeError('Explicit Joint exclusion: target dataFile version mismatch or changed')
+
+
 class MissingOriginFixedJoint(FusionJoint):
     def __init__(self, name, occurrence_one, occurrence_two):
         super().__init__(name, occurrence_one, occurrence_two)
@@ -753,6 +771,18 @@ class ExportLogicTests(unittest.TestCase):
         self.assertEqual(entry['axis'], [0.0, -1.0, 0.0])
         self.assertEqual(entry['lower_limit'], -2.0)
         self.assertEqual(entry['upper_limit'], 1.0)
+
+    def test_stale_joint_motion_is_skipped_instead_of_aborting_export(self):
+        base = Occurrence('base_link', 'base_link')
+        arm = Occurrence('arm_link', 'arm_link')
+        fusion_joint = StaleMotionJoint('Stale Joint', arm, base)
+
+        joints, msg = Joint.make_joints_dict(JointRoot([fusion_joint]), Joint.SUCCESS_MSG)
+
+        self.assertEqual(msg, Joint.SUCCESS_MSG)
+        entry = joints['skipped_joint_01']
+        self.assertTrue(entry['skip_from_urdf'])
+        self.assertIn('Explicit Joint exclusion', entry['skip_reason'])
 
     def test_unsupported_fusion_joint_is_diagnostic(self):
         base = Occurrence('base_link', 'base_link')
