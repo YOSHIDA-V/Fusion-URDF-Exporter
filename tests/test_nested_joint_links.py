@@ -3,7 +3,7 @@
 import unittest
 
 from test_export_logic import (
-    DisabledLimits, FusionJoint, Joint, Limits, Occurrence, Point, Root, utils,
+    DisabledLimits, FusionJoint, Joint, Limits, Occurrence, Point, Root, VisibleDummyBody, utils,
 )
 
 
@@ -196,7 +196,7 @@ class NestedJointLinkTests(unittest.TestCase):
         self.assertEqual(sum(entry['type'] == 'prismatic' for entry in self.active()), 9)
 
     def test_static_direct_bodies_remain_with_the_attachment_plate(self):
-        extra_body = object()
+        extra_body = VisibleDummyBody()
         self.modules[0].bRepBodies._items.append(extra_body)
         self.modules[0].bRepBodies.count += 1
         bodies = utils.grouped_visible_bodies(self.modules[0], self.expected_names)

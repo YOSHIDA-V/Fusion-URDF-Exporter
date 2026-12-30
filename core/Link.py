@@ -11,10 +11,7 @@ from xml.etree.ElementTree import Element, SubElement
 from ..utils import utils
 
 def _is_visible(item):
-    try:
-        return item.isVisible
-    except:
-        return True
+    return utils.is_visible(item)
 
 DEFAULT_RGBA = [0.7, 0.7, 0.7, 1.0]
 
@@ -224,7 +221,7 @@ def make_inertial_dict(root, msg, target_link_names=None, export_entries=None):
         return inertial_dict, msg
 
     # Get component properties.      
-    allOccs = root.allOccurrences
+    allOccs = utils.visible_occurrences(root)
     
     for occs in allOccs:
         if not _is_visible(occs):

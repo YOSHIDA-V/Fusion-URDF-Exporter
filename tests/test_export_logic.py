@@ -70,9 +70,19 @@ class Appearance:
 
 
 class Body:
+    isVisible = True
+
     def __init__(self, color, opacity=1.0):
         self.appearance = Appearance(color)
         self.visibleOpacity = opacity
+
+
+class VisibleDummyBody:
+    isVisible = True
+
+
+class VisibleBodyLabel(str):
+    isVisible = True
 
 
 class Occurrence:
@@ -81,7 +91,11 @@ class Occurrence:
         self.fullPathName = full_path
         self.name = full_path.split('+')[-1]
         self.isVisible = visible
-        self.bRepBodies = Collection(bodies or [])
+        self.bRepBodies = Collection([
+            VisibleDummyBody() if type(body) is object else
+            VisibleBodyLabel(body) if type(body) is str else body
+            for body in (bodies or [])
+        ])
         self.childOccurrences = Collection(children or [])
         self.transform = Transform([0.0, 0.0, 0.0])
         self.transform2 = self.transform

@@ -69,12 +69,22 @@ def write_runtime_status(save_dir, identity, phase, error=''):
 
 def is_visible(item):
     try:
-        return item.isVisible
-    except:
+        if not item.isVisible:
+            return False
+        # Keep the assembly proxy context; native definitions lose instance state.
+        parent = getattr(item, 'assemblyContext', None)
+        while parent is not None:
+            if not parent.isVisible:
+                return False
+            parent = getattr(parent, 'assemblyContext', None)
         return True
+    except Exception:
+        return False
 
 def direct_visible_bodies(occs):
     bodies = []
+    if not is_visible(occs):
+        return bodies
     try:
         for i in range(occs.bRepBodies.count):
             body = occs.bRepBodies.item(i)
@@ -85,6 +95,8 @@ def direct_visible_bodies(occs):
     return bodies
 
 def visible_bodies(occs):
+    if not is_visible(occs):
+        return []
     bodies = direct_visible_bodies(occs)
     try:
         for i in range(occs.childOccurrences.count):
@@ -106,15 +118,28 @@ def cleanup_temp_occs(root):
     delete_occs(temp_occs)
 
 def delete_occs(entries):
+    original_error = sys.exc_info()[1]
+    failures = []
     for entry in reversed(entries):
+        occs = entry.get('occurrence') if isinstance(entry, dict) else entry
         try:
-            occs = entry.get('occurrence', entry)
-        except:
-            occs = entry
+            name = occs.component.name
+        except Exception:
+            try:
+                name = occs.name
+            except Exception:
+                name = '<unknown occurrence>'
         try:
-            occs.deleteMe()
-        except:
-            pass
+            if occs.deleteMe() is False:
+                failures.append('{}: deleteMe returned False'.format(name))
+        except Exception as error:
+            failures.append('{}: {}: {}'.format(name, type(error).__name__, error))
+    if failures:
+        message = 'Temporary occurrence cleanup failed:\n' + '\n'.join(failures)
+        if original_error is not None:
+            message = '{}: {}\n\n{}'.format(
+                type(original_error).__name__, original_error, message)
+        raise RuntimeError(message)
 
 def mesh_part_key(name):
     stem = os.path.splitext(os.path.basename(name))[0]
@@ -226,8 +251,14 @@ def top_level_occurrences(root):
 
 def _nested_joint_link_occurrences(root, top_occurrences):
     """Keep moving members separate from their enclosing assembly link."""
-    top_paths = {str(occ.fullPathName) for occ in top_occurrences
-                 if _is_exportable_occurrence(occ)}
+    top_paths = set()
+    for occ in top_occurrences:
+        if not _is_exportable_occurrence(occ):
+            continue
+        try:
+            top_paths.add(str(occ.fullPathName))
+        except Exception:
+            continue
     joints = []
     for field, fallback in (('allJoints', 'joints'), ('allAsBuiltJoints', 'asBuiltJoints')):
         try:
@@ -283,8 +314,21 @@ def _nested_joint_link_occurrences(root, top_occurrences):
 def _link_occurrence_candidates(root):
     top_occurrences = top_level_occurrences(root)
     candidates = [(top_level_link_name(occ), occ) for occ in top_occurrences]
-    candidates.extend((occurrence_link_name(occ), occ)
-                      for occ in _nested_joint_link_occurrences(root, top_occurrences))
+    nested_occurrences = _nested_joint_link_occurrences(root, top_occurrences)
+    if not nested_occurrences:
+        return candidates
+    visible_paths = set()
+    for occ in visible_occurrences(root):
+        try:
+            visible_paths.add(str(occ.fullPathName))
+        except Exception:
+            continue
+    for occ in nested_occurrences:
+        try:
+            if str(occ.fullPathName) in visible_paths:
+                candidates.append((occurrence_link_name(occ), occ))
+        except Exception:
+            continue
     return candidates
 
 
@@ -327,24 +371,24 @@ def joint_endpoint_link_name(root, occs, link_occurrences=None):
 
 def link_occurrence_map(root):
     link_map = {}
+    structural_base = None
     for link_name, occs in _link_occurrence_candidates(root):
-        is_base_link = is_base_link_occurrence(occs)
-        if not is_base_link and not _is_exportable_occurrence(occs):
+        if not _is_exportable_occurrence(occs):
+            if structural_base is None and is_base_link_occurrence(occs):
+                structural_base = occs
             continue
         if link_name not in link_map:
             link_map[link_name] = occs
+    # An invisible base is structural only and must never displace a visible one.
+    if structural_base is not None:
+        link_map.setdefault('base_link', structural_base)
     return link_map
 
 def validate_occurrence_link_names(root):
     """Reject occurrence names that cannot be represented uniquely in URDF."""
     names = {}
-    try:
-        all_occs = [occs for occs in root.allOccurrences]
-    except:
-        all_occs = []
-    for occs in all_occs:
-        is_base_link = is_base_link_occurrence(occs)
-        if not is_base_link and not _is_exportable_occurrence(occs):
+    for occs in visible_occurrences(root):
+        if not _is_exportable_occurrence(occs):
             continue
         link_name = occurrence_link_name(occs)
         try:
@@ -363,8 +407,7 @@ def validate_occurrence_link_names(root):
 
     top_level_names = {}
     for link_name, occs in _link_occurrence_candidates(root):
-        is_base_link = is_base_link_occurrence(occs)
-        if not is_base_link and not _is_exportable_occurrence(occs):
+        if not _is_exportable_occurrence(occs):
             continue
         try:
             source_name = occs.fullPathName or occs.name
@@ -403,6 +446,18 @@ def _child_occurrences(occs):
         pass
     return children
 
+def visible_occurrences(root):
+    """Walk root-context occurrences without reviving hidden descendants."""
+    def visit(occs):
+        if not is_visible(occs):
+            return
+        yield occs
+        for child in _child_occurrences(occs):
+            yield from visit(child)
+
+    for occs in top_level_occurrences(root):
+        yield from visit(occs)
+
 def grouped_visible_bodies(occs, target_link_names=None, root_occurrence=True):
     """
     Return the visible bodies that should belong to one URDF link.
@@ -431,11 +486,7 @@ def grouped_visible_bodies(occs, target_link_names=None, root_occurrence=True):
 
 def visible_direct_body_link_names(root):
     link_names = set()
-    try:
-        all_occs = [occs for occs in root.allOccurrences]
-    except:
-        all_occs = []
-    for occs in all_occs:
+    for occs in visible_occurrences(root):
         if not _is_exportable_occurrence(occs):
             continue
         if len(direct_visible_bodies(occs)) > 0:
@@ -755,8 +806,6 @@ def copy_occs(root, target_link_names=None):
         try:
             new_occs = allOccs.addNewComponent(transform)  # this create new occs
             new_occs.component.name = TEMP_COMPONENT_PREFIX + export_name
-            new_occs = allOccs.item((allOccs.count-1))
-            new_occs.component.name = TEMP_COMPONENT_PREFIX + export_name
             copied = False
             for body in bodies:
                 body.copyToComponent(new_occs)
@@ -782,18 +831,12 @@ def copy_occs(root, target_link_names=None):
                     'occurrence_name': occurrence_name,
                     'body_count': len(bodies)
                 }
-            try:
-                new_occs.deleteMe()
-            except:
-                pass
-            return None
         except:
             if new_occs is not None:
-                try:
-                    new_occs.deleteMe()
-                except:
-                    pass
+                delete_occs([new_occs])
             raise
+        delete_occs([new_occs])
+        return None
 
     cleanup_temp_occs(root)
     allOccs = root.occurrences
@@ -810,6 +853,31 @@ def copy_occs(root, target_link_names=None):
         raise
 
     return copied_occs
+
+def _export_stl_file(export_mgr, occurrence, file_name):
+    import tempfile
+
+    if not file_name.lower().endswith('.stl'):
+        file_name += '.stl'
+    # A fresh path prevents a surviving old mesh from proving success.
+    with tempfile.TemporaryDirectory(dir=os.path.dirname(file_name)) as staging:
+        staged_file = os.path.join(staging, os.path.basename(file_name))
+        options = export_mgr.createSTLExportOptions(occurrence, staged_file)
+        options.sendToPrintUtility = False
+        options.isBinaryFormat = True
+        options.meshRefinement = adsk.fusion.MeshRefinementSettings.MeshRefinementLow
+        if not export_mgr.execute(options):
+            raise RuntimeError('STL export failed')
+        with open(staged_file, 'rb') as mesh:
+            header = mesh.read(84)
+            if len(header) != 84:
+                raise ValueError('Incomplete binary STL header')
+            triangle_count = struct.unpack('<I', header[80:84])[0]
+            mesh.seek(0, os.SEEK_END)
+            if triangle_count == 0 or mesh.tell() != 84 + 50 * triangle_count:
+                raise ValueError('Invalid binary STL triangle data')
+        os.replace(staged_file, file_name)
+
 
 def export_stl(design, save_dir, components, export_entries=None):  
     """
@@ -835,17 +903,13 @@ def export_stl(design, save_dir, components, export_entries=None):
                 os.remove(os.path.join(scriptDir, file_name))
             except:
                 pass
+    result = {'exported': [], 'failed': []}
     if export_entries is not None:
-        result = {'exported': [], 'failed': []}
         for entry in export_entries:
             try:
                 occ = entry['occurrence']
                 fileName = scriptDir + "/" + entry['export_name']
-                stlExportOptions = exportMgr.createSTLExportOptions(occ, fileName)
-                stlExportOptions.sendToPrintUtility = False
-                stlExportOptions.isBinaryFormat = True
-                stlExportOptions.meshRefinement = adsk.fusion.MeshRefinementSettings.MeshRefinementLow
-                exportMgr.execute(stlExportOptions)
+                _export_stl_file(exportMgr, occ, fileName)
                 result['exported'].append(entry['export_name'])
             except:
                 result['failed'].append(entry.get('export_name', ''))
@@ -862,16 +926,12 @@ def export_stl(design, save_dir, components, export_entries=None):
                 try:
                     print(occ.component.name)
                     fileName = scriptDir + "/" + occ.component.name              
-                    # create stl exportOptions
-                    stlExportOptions = exportMgr.createSTLExportOptions(occ, fileName)
-                    stlExportOptions.sendToPrintUtility = False
-                    stlExportOptions.isBinaryFormat = True
-                    # options are .MeshRefinementLow .MeshRefinementMedium .MeshRefinementHigh
-                    stlExportOptions.meshRefinement = adsk.fusion.MeshRefinementSettings.MeshRefinementLow
-                    exportMgr.execute(stlExportOptions)
+                    _export_stl_file(exportMgr, occ, fileName)
+                    result['exported'].append(occ.component.name)
                 except:
+                    result['failed'].append(occ.component.name)
                     print('Component ' + occ.component.name + ' has something wrong.')
-    return {'exported': [], 'failed': []}
+    return result
 
 
 def file_dialog(ui):     

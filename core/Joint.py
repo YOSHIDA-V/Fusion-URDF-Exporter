@@ -22,10 +22,7 @@ JOINT_NAME_PREFIX = {
 }
 
 def _is_visible(item):
-    try:
-        return item.isVisible
-    except:
-        return True
+    return utils.is_visible(item)
 
 def _normalized_axis(values):
     try:
